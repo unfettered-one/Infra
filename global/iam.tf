@@ -5,8 +5,6 @@ locals {
 }
 
 
-# OIDC Provider for GitHub Actions
-# (Created once per account; safe to reuse)
 resource "aws_iam_openid_connect_provider" "github" {
   url = "https://token.actions.githubusercontent.com"
 
@@ -73,11 +71,21 @@ data "aws_iam_policy_document" "terraform_deploy_policy" {
       "apigateway:*",
       "dynamodb:*",
       "logs:*",
-      "ssm:*",
       "iam:*",
       "ecr:*"
     ]
     resources = ["*"]
+  }
+
+  statement {
+    effect  = "Allow"
+    actions = ["ssm:GetParameter"]
+    resources = [
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/infra/r2/access-key-id",
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/infra/r2/secret-access-key",
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/infra/cloudflare/api-token",
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/jwt_secret"
+    ]
   }
 }
 

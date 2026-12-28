@@ -40,7 +40,22 @@ on:
       lambda_runtime:
         required: false
         type: string
-        description: "Lambda runtime supplied by the caller service; required when build_zip=true (e.g. python3.x). Infra sets no default."
+        description: "Lambda runtime supplied by the caller service; required when build_zip=true (e.g. python3.x)."
+      use_r2_state:
+        required: false
+        type: boolean
+        default: false
+        description: "Use Cloudflare R2 as the Terraform state backend instead of S3."
+      r2_account_id:
+        required: false
+        type: string
+        default: ""
+        description: "Cloudflare account ID for the R2 state backend. Required when use_r2_state=true."
+      r2_bucket_name:
+        required: false
+        type: string
+        default: "tfstate-dev"
+        description: "R2 bucket holding Terraform state."
       branch_name:
         required: false
         type: string
@@ -72,9 +87,6 @@ env:
   TF_INPUT: "false"
 
 jobs:
-  ########################################################
-  # JOB 1 — BUILD DOCKER IMAGE (OPTIONAL)
-  ########################################################
   build-image:
     name: "Build Lambda Docker Image"
     runs-on: ubuntu-latest
@@ -127,9 +139,6 @@ jobs:
           ecr_repository_url: ${{ inputs.ecr_repository_url }}
           aws_region: ${{ inputs.aws_region }}
 
-  ########################################################
-  # JOB 1b — BUILD LAMBDA ZIP (OPTIONAL)
-  ########################################################
   build-zip:
     name: "Build Lambda ZIP"
     runs-on: ubuntu-latest
@@ -155,14 +164,44 @@ jobs:
           lambda_runtime: ${{ inputs.lambda_runtime }}
           build_image: ${{ inputs.build_image }}
 
-  ########################################################
-  # JOB 2 — TERRAFORM PLAN
-  ########################################################
+  ensure-r2-bucket:
+    name: "Ensure R2 State Bucket"
+    runs-on: ubuntu-latest
+    needs: [build-image, build-zip]
+    if: ${{ inputs.use_r2_state && !cancelled() }}
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Infra repo for composite action
+        uses: actions/checkout@v4
+        with:
+          repository: unfettered-one/Infra
+          path: _infra
+          ref: ${{ inputs.branch_name }}
+
+      - name: Configure AWS Credentials
+        uses: ./_infra/.github/actions/aws-credentials
+        with:
+          role_arn: ${{ inputs.role_arn }}
+          aws_region: ${{ inputs.aws_region }}
+
+      - name: Ensure R2 State Bucket
+        uses: ./_infra/.github/actions/ensure-r2-bucket
+        with:
+          cloudflare_account_id: ${{ inputs.r2_account_id }}
+          bucket_name: ${{ inputs.r2_bucket_name }}
+          aws_region: ${{ inputs.aws_region }}
+
   plan:
     name: "Terraform Plan"
     runs-on: ubuntu-latest
-    needs: [build-image, build-zip]
-    if: ${{ always() && (needs.build-image.result == 'success' || needs.build-image.result == 'skipped') && (needs.build-zip.result == 'success' || needs.build-zip.result == 'skipped') }}
+    needs: [build-image, build-zip, ensure-r2-bucket]
+    if: ${{ always() && (needs.build-image.result == 'success' || needs.build-image.result == 'skipped') && (needs.build-zip.result == 'success' || needs.build-zip.result == 'skipped') && (needs.ensure-r2-bucket.result == 'success' || needs.ensure-r2-bucket.result == 'skipped') }}
 
     permissions:
       id-token: write
@@ -182,7 +221,7 @@ jobs:
         if: ${{ inputs.build_zip }}
         uses: ./_infra/.github/actions/download-lambda-zip
         with:
-          path: ${{ inputs.working_directory }}/lambda-package
+          path: ${{ inputs.working_directory }}
 
       - name: Configure AWS Credentials
         uses: ./_infra/.github/actions/aws-credentials
@@ -190,23 +229,47 @@ jobs:
           role_arn: ${{ inputs.role_arn }}
           aws_region: ${{ inputs.aws_region }}
 
-      - name: Get Image URI
-        if: ${{ inputs.build_image }}
-        id: get_image
+      - name: Fetch R2 State Credentials
+        if: ${{ inputs.use_r2_state }}
+        shell: bash
         run: |
-          echo "Fetching image URI from build-image job outputs"
-          # This will be available from the build-image job outputs
+          set -euo pipefail
+          for pair in "R2_ACCESS_KEY_ID:/infra/r2/access-key-id" "R2_SECRET_ACCESS_KEY:/infra/r2/secret-access-key"; do
+            VAR="${pair%%:*}"; PARAM="${pair#*:}"
+            VAL=$(aws ssm get-parameter --name "$PARAM" --with-decryption --region "${{ inputs.aws_region }}" --query 'Parameter.Value' --output text)
+            if [ -z "$VAL" ]; then echo "ERROR: SSM parameter $PARAM is empty or missing." >&2; exit 1; fi
+            echo "::add-mask::$VAL"
+            echo "$VAR=$VAL" >> "$GITHUB_ENV"
+          done
 
       - name: Create backend.hcl
         working-directory: ${{ inputs.working_directory }}
         run: |
-          cat > backend.hcl << EOF
+          if [ "${{ inputs.use_r2_state }}" == "true" ]; then
+            cat > backend.hcl << EOF
+          bucket                      = "${{ inputs.r2_bucket_name }}"
+          key                         = "${{ inputs.service_name }}/terraform.tfstate"
+          region                      = "auto"
+          endpoints                   = { s3 = "https://${{ inputs.r2_account_id }}.r2.cloudflarestorage.com" }
+          access_key                  = "$R2_ACCESS_KEY_ID"
+          secret_key                  = "$R2_SECRET_ACCESS_KEY"
+          use_lockfile                = true
+          use_path_style              = true
+          skip_credentials_validation = true
+          skip_metadata_api_check     = true
+          skip_region_validation      = true
+          skip_requesting_account_id  = true
+          skip_s3_checksum            = true
+          EOF
+          else
+            cat > backend.hcl << EOF
           bucket         = "${{ inputs.tfstate_bucket }}"
           key            = "${{ inputs.service_name }}/terraform.tfstate"
           region         = "${{ inputs.aws_region }}"
           dynamodb_table = "${{ inputs.lock_table }}"
           encrypt        = true
           EOF
+          fi
 
       - uses: hashicorp/setup-terraform@v3
 
@@ -221,7 +284,7 @@ jobs:
             terraform plan \
               -var="use_zip=true" \
               -var="use_container=false" \
-              -var="lambda_zip_path=lambda-package/lambda-package.zip" \
+              -var="lambda_zip_path=lambda-package.zip" \
               -var="lambda_runtime=${{ inputs.lambda_runtime }}" \
               -var="region=${{ inputs.aws_region }}" \
               -var="stage=${{ inputs.stage }}" \
@@ -251,9 +314,6 @@ jobs:
           name: terraform-plan
           path: ${{ inputs.working_directory }}/tfplan
 
-  ########################################################
-  # JOB 3 — TERRAFORM APPLY
-  ########################################################
   apply:
     name: "Terraform Apply"
     runs-on: ubuntu-latest
@@ -279,16 +339,47 @@ jobs:
           role_arn: ${{ inputs.role_arn }}
           aws_region: ${{ inputs.aws_region }}
 
+      - name: Fetch R2 State Credentials
+        if: ${{ inputs.use_r2_state }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in "R2_ACCESS_KEY_ID:/infra/r2/access-key-id" "R2_SECRET_ACCESS_KEY:/infra/r2/secret-access-key"; do
+            VAR="${pair%%:*}"; PARAM="${pair#*:}"
+            VAL=$(aws ssm get-parameter --name "$PARAM" --with-decryption --region "${{ inputs.aws_region }}" --query 'Parameter.Value' --output text)
+            if [ -z "$VAL" ]; then echo "ERROR: SSM parameter $PARAM is empty or missing." >&2; exit 1; fi
+            echo "::add-mask::$VAL"
+            echo "$VAR=$VAL" >> "$GITHUB_ENV"
+          done
+
       - name: Create backend.hcl
         working-directory: ${{ inputs.working_directory }}
         run: |
-          cat > backend.hcl << EOF
+          if [ "${{ inputs.use_r2_state }}" == "true" ]; then
+            cat > backend.hcl << EOF
+          bucket                      = "${{ inputs.r2_bucket_name }}"
+          key                         = "${{ inputs.service_name }}/terraform.tfstate"
+          region                      = "auto"
+          endpoints                   = { s3 = "https://${{ inputs.r2_account_id }}.r2.cloudflarestorage.com" }
+          access_key                  = "$R2_ACCESS_KEY_ID"
+          secret_key                  = "$R2_SECRET_ACCESS_KEY"
+          use_lockfile                = true
+          use_path_style              = true
+          skip_credentials_validation = true
+          skip_metadata_api_check     = true
+          skip_region_validation      = true
+          skip_requesting_account_id  = true
+          skip_s3_checksum            = true
+          EOF
+          else
+            cat > backend.hcl << EOF
           bucket         = "${{ inputs.tfstate_bucket }}"
           key            = "${{ inputs.service_name }}/terraform.tfstate"
           region         = "${{ inputs.aws_region }}"
           dynamodb_table = "${{ inputs.lock_table }}"
           encrypt        = true
           EOF
+          fi
 
       - uses: hashicorp/setup-terraform@v3
 
@@ -305,7 +396,7 @@ jobs:
         if: ${{ inputs.build_zip }}
         uses: ./_infra/.github/actions/download-lambda-zip
         with:
-          path: ${{ inputs.working_directory }}/lambda-package
+          path: ${{ inputs.working_directory }}
 
       - name: Terraform Apply
         working-directory: ${{ inputs.working_directory }}

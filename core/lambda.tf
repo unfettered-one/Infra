@@ -1,9 +1,7 @@
 
-# Locals for Lambda Naming & Logic
 locals {
   lambda_name = "${var.service_name}-${var.stage}-${data.aws_caller_identity.current.account_id}-lambda"
 
-  # If using ECR → construct image URI automatically
   final_image_uri = (var.use_ecr && var.use_container ?
     "${aws_ecr_repository.lambda_repo[0].repository_url}:latest" :
   var.lambda_image_uri)
@@ -37,8 +35,6 @@ resource "aws_ecr_repository" "lambda_repo" {
 }
 
 
-# Lambda ZIP Deployment (use_zip = true)
-
 resource "aws_lambda_function" "zip_lambda" {
   count = var.use_zip ? 1 : 0
 
@@ -63,8 +59,6 @@ resource "aws_lambda_function" "zip_lambda" {
 }
 
 
-
-# Lambda Container Deployment (use_container = true)
 resource "aws_lambda_function" "container_lambda" {
   count         = var.use_container ? 1 : 0
   function_name = local.lambda_name
@@ -98,7 +92,6 @@ resource "aws_lambda_function_url" "function_url" {
 
   function_name = var.use_zip ? aws_lambda_function.zip_lambda[0].function_name : aws_lambda_function.container_lambda[0].function_name
 
-  # Publicly callable by default; change to "AWS_IAM" to require IAM auth
   authorization_type = "NONE"
 
   # Allow CORS from anywhere by default so the URL is reachable from browsers

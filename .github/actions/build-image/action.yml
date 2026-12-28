@@ -3,9 +3,7 @@ description: Build and push a Lambda container image to ECR.
 
 inputs:
   dockerfile_path:
-    description: >-
-      Full path to the Dockerfile in the workspace. The calling job passes
-      _infra/dockerfiles/<name> or a path local to its own checkout.
+    description: Full path to the Dockerfile in the workspace.
     required: true
   lambda_code_path:
     description: Service folder passed to the build script as the service path.
@@ -40,4 +38,4 @@ runs:
       env:
         AWS_REGION: ${{ inputs.aws_region }}
       run: |
-        bash "${{ github.action_path}}/../scripts/build-push-image.sh" "${{ inputs.dockerfile_path }}" "${{ inputs.lambda_code_path }}" "${{ inputs.main_file }}" "${{ inputs.ecr_repository_url }}" "$GITHUB_WORKSPACE"
+        bash "${{ github.action_path }}/../../scripts/build-push-image.sh" "${{ inputs.dockerfile_path }}" "${{ inputs.lambda_code_path }}" "${{ inputs.main_file }}" "${{ inputs.ecr_repository_url }}" "$GITHUB_WORKSPACE"

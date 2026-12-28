@@ -2,38 +2,23 @@ name: Ensure R2 Bucket
 description: Create the R2 state bucket when missing, using a bootstrap token fetched from SSM.
 
 inputs:
-  cloudflare_account_id:
-    description: Cloudflare account ID that owns the R2 bucket.
-    required: true
   bucket_name:
     description: R2 bucket to ensure exists.
     required: true
   aws_region:
     description: AWS region holding the SSM parameters.
     required: true
-  api_token_ssm_parameter:
-    description: SSM SecureString parameter holding the Cloudflare bootstrap API token.
-    required: false
-    default: /infra/cloudflare/api-token
 
 runs:
   using: composite
   steps:
-    - name: Fetch Cloudflare API token from SSM
+    - name: Fetch R2 credentials
       shell: bash
       env:
-        SSM_PARAMETER_NAME: ${{ inputs.api_token_ssm_parameter }}
         AWS_REGION: ${{ inputs.aws_region }}
       run: |
-        set -euo pipefail
-        TOKEN=$(aws ssm get-parameter --name "$SSM_PARAMETER_NAME" --with-decryption --region "$AWS_REGION" --query 'Parameter.Value' --output text)
-        if [ -z "$TOKEN" ]; then
-          echo "ERROR: SSM parameter $SSM_PARAMETER_NAME returned an empty value" >&2
-          exit 1
-        fi
-        echo "::add-mask::$TOKEN"
-        echo "CF_API_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+        bash "${{ github.action_path }}/../../scripts/fetch-r2-credentials.sh" ensure "$AWS_REGION"
 
     - name: Ensure R2 bucket exists
       shell: bash
-      run: bash "${{ github.action_path }}/../../scripts/ensure-r2-bucket.sh" "${{ inputs.cloudflare_account_id }}" "${{ inputs.bucket_name }}"
+      run: bash "${{ github.action_path }}/../../scripts/ensure-r2-bucket.sh" "$R2_ACCOUNT_ID" "${{ inputs.bucket_name }}"

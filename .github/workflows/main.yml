@@ -46,11 +46,6 @@ on:
         type: boolean
         default: false
         description: "Use Cloudflare R2 as the Terraform state backend instead of S3."
-      r2_account_id:
-        required: false
-        type: string
-        default: ""
-        description: "Cloudflare account ID for the R2 state backend. Required when use_r2_state=true."
       r2_bucket_name:
         required: false
         type: string
@@ -193,7 +188,6 @@ jobs:
       - name: Ensure R2 State Bucket
         uses: ./_infra/.github/actions/ensure-r2-bucket
         with:
-          cloudflare_account_id: ${{ inputs.r2_account_id }}
           bucket_name: ${{ inputs.r2_bucket_name }}
           aws_region: ${{ inputs.aws_region }}
 
@@ -232,15 +226,10 @@ jobs:
       - name: Fetch R2 State Credentials
         if: ${{ inputs.use_r2_state }}
         shell: bash
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
         run: |
-          set -euo pipefail
-          for pair in "R2_ACCESS_KEY_ID:/infra/r2/access-key-id" "R2_SECRET_ACCESS_KEY:/infra/r2/secret-access-key"; do
-            VAR="${pair%%:*}"; PARAM="${pair#*:}"
-            VAL=$(aws ssm get-parameter --name "$PARAM" --with-decryption --region "${{ inputs.aws_region }}" --query 'Parameter.Value' --output text)
-            if [ -z "$VAL" ]; then echo "ERROR: SSM parameter $PARAM is empty or missing." >&2; exit 1; fi
-            echo "::add-mask::$VAL"
-            echo "$VAR=$VAL" >> "$GITHUB_ENV"
-          done
+          bash _infra/.github/scripts/fetch-r2-credentials.sh state "$AWS_REGION"
 
       - name: Create backend.hcl
         working-directory: ${{ inputs.working_directory }}
@@ -250,7 +239,7 @@ jobs:
           bucket                      = "${{ inputs.r2_bucket_name }}"
           key                         = "${{ inputs.service_name }}/terraform.tfstate"
           region                      = "auto"
-          endpoints                   = { s3 = "https://${{ inputs.r2_account_id }}.r2.cloudflarestorage.com" }
+          endpoints                   = { s3 = "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" }
           access_key                  = "$R2_ACCESS_KEY_ID"
           secret_key                  = "$R2_SECRET_ACCESS_KEY"
           use_lockfile                = true
@@ -342,15 +331,10 @@ jobs:
       - name: Fetch R2 State Credentials
         if: ${{ inputs.use_r2_state }}
         shell: bash
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
         run: |
-          set -euo pipefail
-          for pair in "R2_ACCESS_KEY_ID:/infra/r2/access-key-id" "R2_SECRET_ACCESS_KEY:/infra/r2/secret-access-key"; do
-            VAR="${pair%%:*}"; PARAM="${pair#*:}"
-            VAL=$(aws ssm get-parameter --name "$PARAM" --with-decryption --region "${{ inputs.aws_region }}" --query 'Parameter.Value' --output text)
-            if [ -z "$VAL" ]; then echo "ERROR: SSM parameter $PARAM is empty or missing." >&2; exit 1; fi
-            echo "::add-mask::$VAL"
-            echo "$VAR=$VAL" >> "$GITHUB_ENV"
-          done
+          bash _infra/.github/scripts/fetch-r2-credentials.sh state "$AWS_REGION"
 
       - name: Create backend.hcl
         working-directory: ${{ inputs.working_directory }}
@@ -360,7 +344,7 @@ jobs:
           bucket                      = "${{ inputs.r2_bucket_name }}"
           key                         = "${{ inputs.service_name }}/terraform.tfstate"
           region                      = "auto"
-          endpoints                   = { s3 = "https://${{ inputs.r2_account_id }}.r2.cloudflarestorage.com" }
+          endpoints                   = { s3 = "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" }
           access_key                  = "$R2_ACCESS_KEY_ID"
           secret_key                  = "$R2_SECRET_ACCESS_KEY"
           use_lockfile                = true

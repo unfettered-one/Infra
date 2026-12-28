@@ -1,0 +1,43 @@
+name: Build and Push Lambda Image
+description: Build and push a Lambda container image to ECR.
+
+inputs:
+  dockerfile_path:
+    description: >-
+      Full path to the Dockerfile in the workspace. The calling job passes
+      _infra/dockerfiles/<name> or a path local to its own checkout.
+    required: true
+  lambda_code_path:
+    description: Service folder passed to the build script as the service path.
+    required: true
+  main_file:
+    description: Exec script passed to the build script.
+    required: true
+  ecr_repository_url:
+    description: ECR repository URL to push to.
+    required: true
+  aws_region:
+    description: AWS region for the ECR login and the image digest lookup.
+    required: true
+
+outputs:
+  image_uri:
+    description: Full image URI with digest, as written by the build script.
+    value: ${{ steps.build.outputs.image_uri }}
+
+runs:
+  using: composite
+  steps:
+    - name: Login to Amazon ECR
+      shell: bash
+      run: |
+        aws ecr get-login-password --region "${{ inputs.aws_region }}" \
+          | docker login --username AWS --password-stdin "$(echo "${{ inputs.ecr_repository_url }}" | cut -d/ -f1)"
+
+    - name: Build and push image
+      id: build
+      shell: bash
+      env:
+        AWS_REGION: ${{ inputs.aws_region }}
+      run: |
+        bash "${{ github.action_path}}/../scripts/build-push-image.sh" "${{ inputs.dockerfile_path }}" "${{ inputs.lambda_code_path }}" "${{ inputs.main_file }}" "${{ inputs.ecr_repository_url }}" "$GITHUB_WORKSPACE"

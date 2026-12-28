@@ -1,0 +1,20 @@
+name: Download Lambda ZIP
+description: Download a Lambda ZIP artifact built in an earlier job.
+
+inputs:
+  path:
+    description: Destination directory for the downloaded artifact.
+    required: true
+  artifact_name:
+    description: Name of the artifact to download.
+    required: false
+    default: lambda-zip
+
+runs:
+  using: composite
+  steps:
+    - name: Download artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact_name }}
+        path: ${{ inputs.path }}

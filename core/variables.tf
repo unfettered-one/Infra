@@ -41,7 +41,6 @@ variable "lambda_zip_path" {
 variable "lambda_runtime" {
   description = "Lambda runtime when deploying ZIP"
   type        = string
-  default     = "python3.12"
 }
 
 variable "lambda_handler" {

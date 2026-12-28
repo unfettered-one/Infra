@@ -42,11 +42,12 @@ resource "aws_ecr_repository" "lambda_repo" {
 resource "aws_lambda_function" "zip_lambda" {
   count = var.use_zip ? 1 : 0
 
-  function_name = local.lambda_name
-  filename      = var.lambda_zip_path
-  handler       = var.lambda_handler
-  runtime       = var.lambda_runtime
-  role          = aws_iam_role.lambda_exec_role.arn
+  function_name    = local.lambda_name
+  filename         = var.lambda_zip_path
+  source_code_hash = filebase64sha256(var.lambda_zip_path)
+  handler          = var.lambda_handler
+  runtime          = var.lambda_runtime
+  role             = aws_iam_role.lambda_exec_role.arn
 
   timeout     = var.timeout
   memory_size = var.memory_size

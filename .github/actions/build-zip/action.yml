@@ -55,7 +55,7 @@ runs:
         echo "python-version=$VER" >> "$GITHUB_OUTPUT"
 
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: ${{ steps.pyver.outputs.python-version }}
 
@@ -65,7 +65,7 @@ runs:
         bash "${{ github.action_path }}/../../scripts/package-zip.sh" "${{ inputs.lambda_code_path }}" "${{ inputs.lambda_runtime }}" "$GITHUB_WORKSPACE/${{ inputs.zip_filename }}"
 
     - name: Upload artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v6
       with:
         name: ${{ inputs.artifact_name }}
         path: ${{ inputs.zip_filename }}

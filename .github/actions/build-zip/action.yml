@@ -8,6 +8,10 @@ inputs:
   lambda_runtime:
     required: true
     description: Lambda runtime supplied by the caller service (e.g. python3.x)
+  zip_filename:
+    required: false
+    default: "lambda-package.zip"
+    description: ZIP package filename supplied by the caller service.
   build_image:
     required: false
     default: "false"
@@ -27,6 +31,10 @@ runs:
       run: |
         if [ "${{ inputs.build_image }}" = "true" ]; then
           echo "ERROR: build_zip and build_image are mutually exclusive; enable only one."
+          exit 1
+        fi
+        if [ -z "${{ inputs.zip_filename }}" ]; then
+          echo "ERROR: zip_filename must be supplied by the caller service when build_zip=true"
           exit 1
         fi
 
@@ -54,10 +62,10 @@ runs:
     - name: Package Lambda ZIP
       shell: bash
       run: |
-        bash "${{ github.action_path }}/../../scripts/package-zip.sh" "${{ inputs.lambda_code_path }}" "${{ inputs.lambda_runtime }}" "$GITHUB_WORKSPACE/lambda-package.zip"
+        bash "${{ github.action_path }}/../../scripts/package-zip.sh" "${{ inputs.lambda_code_path }}" "${{ inputs.lambda_runtime }}" "$GITHUB_WORKSPACE/${{ inputs.zip_filename }}"
 
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact_name }}
-        path: lambda-package.zip
+        path: ${{ inputs.zip_filename }}

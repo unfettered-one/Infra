@@ -41,6 +41,11 @@ on:
         required: false
         type: string
         description: "Lambda runtime supplied by the caller service; required when build_zip=true (e.g. python3.x)."
+      lambda_zip_path:
+        required: false
+        type: string
+        default: ""
+        description: "ZIP package filename supplied by the caller service; required when build_zip=true (e.g. <service-name>-package.zip)."
       use_r2_state:
         required: false
         type: boolean
@@ -157,6 +162,7 @@ jobs:
         with:
           lambda_code_path: ${{ inputs.lambda_code_path }}
           lambda_runtime: ${{ inputs.lambda_runtime }}
+          zip_filename: ${{ inputs.lambda_zip_path }}
           build_image: ${{ inputs.build_image }}
 
   ensure-r2-bucket:
@@ -273,7 +279,7 @@ jobs:
             terraform plan \
               -var="use_zip=true" \
               -var="use_container=false" \
-              -var="lambda_zip_path=lambda-package.zip" \
+              -var="lambda_zip_path=${{ inputs.lambda_zip_path }}" \
               -var="lambda_runtime=${{ inputs.lambda_runtime }}" \
               -var="region=${{ inputs.aws_region }}" \
               -var="stage=${{ inputs.stage }}" \

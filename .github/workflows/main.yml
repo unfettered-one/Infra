@@ -308,6 +308,7 @@ jobs:
         with:
           name: terraform-plan
           path: ${{ inputs.working_directory }}/tfplan
+
   apply:
     name: "Terraform Apply"
     runs-on: ubuntu-latest

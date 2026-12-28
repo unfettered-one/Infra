@@ -1,0 +1,77 @@
+name: Tag release
+
+on:
+  workflow_call:
+    inputs:
+      commit_sha:
+        description: Commit on the caller repository's default branch that triggered the release
+        required: true
+        type: string
+      major:
+        description: Bump the major version instead of the minor version
+        type: boolean
+        default: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Update VERSION.txt and publish tag
+        shell: bash
+        env:
+          RELEASE_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_COMMIT: ${{ inputs.commit_sha }}
+          RELEASE_MAJOR: ${{ inputs.major }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$RELEASE_COMMIT" HEAD; then
+            echo 'Release commit must be on the default branch.' >&2
+            exit 1
+          fi
+
+          stable_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          version=$(cat VERSION.txt)
+          if [[ ! "v$version" =~ $stable_tag ]]; then
+            echo 'VERSION.txt must contain a version like 1.0.0.' >&2
+            exit 1
+          fi
+
+          tags=$(git tag --merged HEAD --sort=-version:refname)
+          latest=
+          while IFS= read -r tag; do
+            [[ "$tag" =~ $stable_tag ]] || continue
+            target=$(git rev-parse "refs/tags/${tag}^{commit}")
+            trigger=$(git show -s --format='%(trailers:key=Infra-Release-For,valueonly)' "$target")
+            if [[ "$target" == "$RELEASE_COMMIT" || "$trigger" == "$RELEASE_COMMIT" ]]; then
+              echo "$RELEASE_COMMIT already has release $tag."
+              exit 0
+            fi
+            latest=${latest:-$tag}
+          done <<< "$tags"
+
+          next=$version
+          if [[ -n "$latest" ]]; then
+            if [[ "$latest" != "v$version" ]]; then
+              echo "VERSION.txt ($version) does not match the latest release tag ($latest)." >&2
+              exit 1
+            fi
+            IFS=. read -r major minor _ <<< "$version"
+            if [[ "$RELEASE_MAJOR" == true ]]; then
+              next="$((major + 1)).0.0"
+            else
+              next="${major}.$((minor + 1)).0"
+            fi
+          fi
+
+          printf '%s\n' "$next" > VERSION.txt
+          git add -- VERSION.txt
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --allow-empty -m "Release v$next" -m "Infra-Release-For: $RELEASE_COMMIT"
+          git push --atomic origin "HEAD:refs/heads/$RELEASE_BRANCH" "HEAD:refs/tags/v$next"

@@ -266,7 +266,7 @@ jobs:
           EOF
           fi
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
 
       - name: Terraform Init
         working-directory: ${{ inputs.working_directory }}
@@ -371,7 +371,7 @@ jobs:
           EOF
           fi
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
 
       - name: Terraform Init
         working-directory: ${{ inputs.working_directory }}

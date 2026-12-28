@@ -32,6 +32,30 @@ on:
         required: false
         type: boolean
         default: false
+      build_zip:
+        required: false
+        type: boolean
+        default: false
+        description: "Package Lambda as ZIP (mutually exclusive with build_image; only one may be true)"
+      lambda_runtime:
+        required: false
+        type: string
+        description: "Lambda runtime supplied by the caller service; required when build_zip=true (e.g. python3.x)."
+      lambda_zip_path:
+        required: false
+        type: string
+        default: ""
+        description: "ZIP package filename supplied by the caller service; required when build_zip=true (e.g. <service-name>-package.zip)."
+      use_r2_state:
+        required: false
+        type: boolean
+        default: false
+        description: "Use Cloudflare R2 as the Terraform state backend instead of S3."
+      r2_bucket_name:
+        required: false
+        type: string
+        default: "tfstate-dev"
+        description: "R2 bucket holding Terraform state."
       branch_name:
         required: false
         type: string
@@ -63,9 +87,6 @@ env:
   TF_INPUT: "false"
 
 jobs:
-  ########################################################
-  # JOB 1 — BUILD DOCKER IMAGE (OPTIONAL)
-  ########################################################
   build-image:
     name: "Build Lambda Docker Image"
     runs-on: ubuntu-latest
@@ -79,102 +100,10 @@ jobs:
       image_uri: ${{ steps.push.outputs.image_uri }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Checkout Infra repo for Dockerfile
-        if: ${{ !inputs.use_local_dockerfile }}
-        uses: actions/checkout@v4
-        with:
-          repository: unfettered-one/Infra
-          path: _infra
-          ref: ${{ inputs.branch_name }}
-
-      - name: Checkout Infra repo for composite action
-        uses: actions/checkout@v4
-        with:
-          repository: unfettered-one/Infra
-          path: _infra_actions
-          ref: ${{ inputs.branch_name }}
-
-      - name: Configure AWS Credentials
-        uses: ./_infra_actions/.github/actions/aws-credentials
-        with:
-          role_arn: ${{ inputs.role_arn }}
-          aws_region: ${{ inputs.aws_region }}
-
-      - name: Login to Amazon ECR
-        id: ecr-login
-        run: |
-          aws ecr get-login-password --region ${{ inputs.aws_region }} | docker login --username AWS --password-stdin $(echo ${{ inputs.ecr_repository_url }} | cut -d'/' -f1)
-
-      - name: Build & Push Docker Image to ECR
-        id: push
-        env:
-          ECR_REPO: ${{ inputs.ecr_repository_url }}
-        run: |
-          set -euo pipefail
-
-          if [ "${{ inputs.use_local_dockerfile }}" == "true" ]; then
-            DOCKERFILE_PATH="${{ inputs.dockerfile_path }}"
-          else
-            DOCKERFILE_PATH="_infra/dockerfiles/${{ inputs.dockerfile_path }}"
-          fi
-
-          REPO_NAME="${GITHUB_REPOSITORY##*/}"
-          SANITIZED_REPO_NAME="$(printf '%s' "$REPO_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
-          REPO_LATEST_TAG="${SANITIZED_REPO_NAME}-latest"
-          ECR_REPOSITORY_NAME="${ECR_REPO#*/}"
-
-          docker build \
-            -f "$DOCKERFILE_PATH" \
-            --build-arg "EXEC_SCRIPT=${{ inputs.main_file }}" \
-            --build-arg "SERVICE=${{ inputs.lambda_code_path }}" \
-            -t "$ECR_REPO:$REPO_LATEST_TAG" \
-            .
-
-          docker push "$ECR_REPO:$REPO_LATEST_TAG"
-
-          IMAGE_DIGEST=""
-          for attempt in 1 2 3; do
-            IMAGE_DIGEST="$(aws ecr describe-images \
-              --region "${{ inputs.aws_region }}" \
-              --repository-name "$ECR_REPOSITORY_NAME" \
-              --image-ids imageTag="$REPO_LATEST_TAG" \
-              --query 'imageDetails[0].imageDigest' \
-              --output text 2>/dev/null || true)"
-
-            if [ -n "$IMAGE_DIGEST" ] && [ "$IMAGE_DIGEST" != "None" ]; then
-              break
-            fi
-
-            sleep 5
-          done
-
-          if [ -z "$IMAGE_DIGEST" ] || [ "$IMAGE_DIGEST" = "None" ]; then
-            echo "Failed to resolve image digest for $ECR_REPO:$REPO_LATEST_TAG" >&2
-            exit 1
-          fi
-
-          echo "image_uri=$ECR_REPO@$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
-
-  ########################################################
-  # JOB 2 — TERRAFORM PLAN
-  ########################################################
-  plan:
-    name: "Terraform Plan"
-    runs-on: ubuntu-latest
-    needs: build-image
-    if: ${{ !inputs.build_image || success() }}
-
-    permissions:
-      id-token: write
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Checkout Infra repo for composite action
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: unfettered-one/Infra
           path: _infra
@@ -186,25 +115,158 @@ jobs:
           role_arn: ${{ inputs.role_arn }}
           aws_region: ${{ inputs.aws_region }}
 
-      - name: Get Image URI
-        if: ${{ inputs.build_image }}
-        id: get_image
+      - name: Resolve Dockerfile path
+        id: dockerfile
+        shell: bash
+        env:
+          USE_LOCAL_DOCKERFILE: ${{ inputs.use_local_dockerfile }}
+          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
         run: |
-          echo "Fetching image URI from build-image job outputs"
-          # This will be available from the build-image job outputs
+          set -euo pipefail
+          if [ "$USE_LOCAL_DOCKERFILE" == "true" ]; then
+            echo "dockerfile_path=$DOCKERFILE_PATH" >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerfile_path=_infra/dockerfiles/$DOCKERFILE_PATH" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & Push Docker Image to ECR
+        id: push
+        uses: ./_infra/.github/actions/build-image
+        with:
+          dockerfile_path: ${{ steps.dockerfile.outputs.dockerfile_path }}
+          lambda_code_path: ${{ inputs.lambda_code_path }}
+          main_file: ${{ inputs.main_file }}
+          ecr_repository_url: ${{ inputs.ecr_repository_url }}
+          aws_region: ${{ inputs.aws_region }}
+
+  build-zip:
+    name: "Build Lambda ZIP"
+    runs-on: ubuntu-latest
+    if: ${{ inputs.build_zip }}
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Checkout Infra repo for composite action
+        uses: actions/checkout@v5
+        with:
+          repository: unfettered-one/Infra
+          path: _infra
+          ref: ${{ inputs.branch_name }}
+
+      - name: Build Lambda ZIP
+        uses: ./_infra/.github/actions/build-zip
+        with:
+          lambda_code_path: ${{ inputs.lambda_code_path }}
+          lambda_runtime: ${{ inputs.lambda_runtime }}
+          zip_filename: ${{ inputs.lambda_zip_path }}
+          build_image: ${{ inputs.build_image }}
+
+  ensure-r2-bucket:
+    name: "Ensure R2 State Bucket"
+    runs-on: ubuntu-latest
+    needs: [build-image, build-zip]
+    if: ${{ inputs.use_r2_state && !cancelled() }}
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Checkout Infra repo for composite action
+        uses: actions/checkout@v5
+        with:
+          repository: unfettered-one/Infra
+          path: _infra
+          ref: ${{ inputs.branch_name }}
+
+      - name: Configure AWS Credentials
+        uses: ./_infra/.github/actions/aws-credentials
+        with:
+          role_arn: ${{ inputs.role_arn }}
+          aws_region: ${{ inputs.aws_region }}
+
+      - name: Ensure R2 State Bucket
+        uses: ./_infra/.github/actions/ensure-r2-bucket
+        with:
+          bucket_name: ${{ inputs.r2_bucket_name }}
+          aws_region: ${{ inputs.aws_region }}
+
+  plan:
+    name: "Terraform Plan"
+    runs-on: ubuntu-latest
+    needs: [build-image, build-zip, ensure-r2-bucket]
+    if: ${{ always() && (needs.build-image.result == 'success' || needs.build-image.result == 'skipped') && (needs.build-zip.result == 'success' || needs.build-zip.result == 'skipped') && (needs.ensure-r2-bucket.result == 'success' || needs.ensure-r2-bucket.result == 'skipped') }}
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Checkout Infra repo for composite action
+        uses: actions/checkout@v5
+        with:
+          repository: unfettered-one/Infra
+          path: _infra
+          ref: ${{ inputs.branch_name }}
+
+      - name: Download Lambda ZIP
+        if: ${{ inputs.build_zip }}
+        uses: ./_infra/.github/actions/download-lambda-zip
+        with:
+          path: ${{ inputs.working_directory }}
+
+      - name: Configure AWS Credentials
+        uses: ./_infra/.github/actions/aws-credentials
+        with:
+          role_arn: ${{ inputs.role_arn }}
+          aws_region: ${{ inputs.aws_region }}
+
+      - name: Fetch R2 State Credentials
+        if: ${{ inputs.use_r2_state }}
+        shell: bash
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
+        run: |
+          bash _infra/.github/scripts/fetch-r2-credentials.sh state "$AWS_REGION"
 
       - name: Create backend.hcl
         working-directory: ${{ inputs.working_directory }}
         run: |
-          cat > backend.hcl << EOF
+          if [ "${{ inputs.use_r2_state }}" == "true" ]; then
+            cat > backend.hcl << EOF
+          bucket                      = "${{ inputs.r2_bucket_name }}"
+          key                         = "${{ inputs.service_name }}/terraform.tfstate"
+          region                      = "auto"
+          endpoints                   = { s3 = "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" }
+          access_key                  = "$R2_ACCESS_KEY_ID"
+          secret_key                  = "$R2_SECRET_ACCESS_KEY"
+          use_lockfile                = true
+          use_path_style              = true
+          skip_credentials_validation = true
+          skip_metadata_api_check     = true
+          skip_region_validation      = true
+          skip_requesting_account_id  = true
+          skip_s3_checksum            = true
+          EOF
+          else
+            cat > backend.hcl << EOF
           bucket         = "${{ inputs.tfstate_bucket }}"
           key            = "${{ inputs.service_name }}/terraform.tfstate"
           region         = "${{ inputs.aws_region }}"
           dynamodb_table = "${{ inputs.lock_table }}"
           encrypt        = true
           EOF
+          fi
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
 
       - name: Terraform Init
         working-directory: ${{ inputs.working_directory }}
@@ -213,7 +275,19 @@ jobs:
       - name: Terraform Plan
         working-directory: ${{ inputs.working_directory }}
         run: |
-          if [ "${{ inputs.build_image }}" == "true" ]; then
+          if [ "${{ inputs.build_zip }}" == "true" ]; then
+            terraform plan \
+              -var="use_zip=true" \
+              -var="use_container=false" \
+              -var="lambda_zip_path=${{ inputs.lambda_zip_path }}" \
+              -var="lambda_runtime=${{ inputs.lambda_runtime }}" \
+              -var="region=${{ inputs.aws_region }}" \
+              -var="stage=${{ inputs.stage }}" \
+              -var="service_name=${{ inputs.service_name }}" \
+              -var="lock_table=${{ inputs.lock_table }}" \
+              -var="lock_bucket=${{ inputs.tfstate_bucket }}" \
+              -out=tfplan
+          elif [ "${{ inputs.build_image }}" == "true" ]; then
             terraform plan \
               -var="lambda_image_uri=${{ needs['build-image'].outputs.image_uri }}" \
               -var="region=${{ inputs.aws_region }}" \
@@ -230,28 +304,26 @@ jobs:
               -out=tfplan
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: terraform-plan
           path: ${{ inputs.working_directory }}/tfplan
 
-  ########################################################
-  # JOB 3 — TERRAFORM APPLY
-  ########################################################
   apply:
     name: "Terraform Apply"
     runs-on: ubuntu-latest
     needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
 
     permissions:
       id-token: write
       contents: read
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Checkout Infra repo for composite action
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: unfettered-one/Infra
           path: _infra
@@ -263,26 +335,58 @@ jobs:
           role_arn: ${{ inputs.role_arn }}
           aws_region: ${{ inputs.aws_region }}
 
+      - name: Fetch R2 State Credentials
+        if: ${{ inputs.use_r2_state }}
+        shell: bash
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
+        run: |
+          bash _infra/.github/scripts/fetch-r2-credentials.sh state "$AWS_REGION"
+
       - name: Create backend.hcl
         working-directory: ${{ inputs.working_directory }}
         run: |
-          cat > backend.hcl << EOF
+          if [ "${{ inputs.use_r2_state }}" == "true" ]; then
+            cat > backend.hcl << EOF
+          bucket                      = "${{ inputs.r2_bucket_name }}"
+          key                         = "${{ inputs.service_name }}/terraform.tfstate"
+          region                      = "auto"
+          endpoints                   = { s3 = "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" }
+          access_key                  = "$R2_ACCESS_KEY_ID"
+          secret_key                  = "$R2_SECRET_ACCESS_KEY"
+          use_lockfile                = true
+          use_path_style              = true
+          skip_credentials_validation = true
+          skip_metadata_api_check     = true
+          skip_region_validation      = true
+          skip_requesting_account_id  = true
+          skip_s3_checksum            = true
+          EOF
+          else
+            cat > backend.hcl << EOF
           bucket         = "${{ inputs.tfstate_bucket }}"
-          key            = "${{ inputs.service_name }}/terraform.tfstate}"
+          key            = "${{ inputs.service_name }}/terraform.tfstate"
           region         = "${{ inputs.aws_region }}"
           dynamodb_table = "${{ inputs.lock_table }}"
           encrypt        = true
           EOF
+          fi
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
 
       - name: Terraform Init
         working-directory: ${{ inputs.working_directory }}
         run: terraform init -backend-config=backend.hcl
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: terraform-plan
+          path: ${{ inputs.working_directory }}
+
+      - name: Download Lambda ZIP
+        if: ${{ inputs.build_zip }}
+        uses: ./_infra/.github/actions/download-lambda-zip
+        with:
           path: ${{ inputs.working_directory }}
 
       - name: Terraform Apply

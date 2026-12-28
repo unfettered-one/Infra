@@ -79,18 +79,6 @@ variable "environment_variables" {
 
 
 
-# Optional DynamoDB Tables (map of objects, key = table name)
-variable "dynamodb_tables" {
-  description = "Map of DynamoDB tables to create. Key = table name. If empty, no tables are created."
-  type = map(object({
-    sort_key      = optional(bool, false)
-    gsi           = optional(string, "")
-    new_attribute = optional(string, "")
-  }))
-  default = {}
-}
-
-
 # IAM Role & Policies
 variable "lambda_execution_policy_arn" {
   description = "IAM policy ARN to attach to Lambda execution role"

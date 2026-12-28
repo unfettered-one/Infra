@@ -41,67 +41,61 @@ API_BASE="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/r2/buckets
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-LIST_BODY="$WORK_DIR/list_body.json"
-LIST_STATUS="$WORK_DIR/list_status.txt"
-LIST_NAMES="$WORK_DIR/list_names.txt"
+GET_BODY="$WORK_DIR/get_body.json"
+GET_STATUS="$WORK_DIR/get_status.txt"
 CREATE_BODY="$WORK_DIR/create_body.json"
 CREATE_STATUS="$WORK_DIR/create_status.txt"
 CREATE_PAYLOAD="$WORK_DIR/create_payload.json"
 
-list_bucket_names() {
-  : >"$LIST_BODY"
-  : >"$LIST_STATUS"
-  : >"$LIST_NAMES"
+get_bucket_status() {
+  : >"$GET_BODY"
+  : >"$GET_STATUS"
 
   local http_status
-  http_status="$("$CURL" -sS -o "$LIST_BODY" -w '%{http_code}' \
-    -X GET "$API_BASE" \
+  http_status="$("$CURL" -sS -o "$GET_BODY" -w '%{http_code}' \
+    -X GET "${API_BASE}/${BUCKET_NAME}" \
     -H "Authorization: Bearer ${API_TOKEN}" \
     -H "Content-Type: application/json")"
 
-  printf '%s' "$http_status" >"$LIST_STATUS"
+  printf '%s' "$http_status" >"$GET_STATUS"
 
-  python3 - "$LIST_BODY" "$http_status" "$LIST_NAMES" <<'PY' >&2
+  python3 - "$GET_BODY" "$http_status" <<'PY'
 import json
 import sys
 
-body_path, http_status, names_path = sys.argv[1], sys.argv[2], sys.argv[3]
+body_path, http_status = sys.argv[1], sys.argv[2]
 
 try:
     with open(body_path, encoding="utf-8") as handle:
         raw = handle.read()
     data = json.loads(raw) if raw.strip() else None
 except (OSError, json.JSONDecodeError) as error:
-    print(f"ERROR: unable to read R2 bucket list response ({error})", file=sys.stderr)
+    print(f"ERROR: unable to read R2 bucket response ({error})", file=sys.stderr)
     sys.exit(2)
 
-success = isinstance(data, dict) and data.get("success") is True
+if http_status == "200" and isinstance(data, dict) and data.get("success") is True:
+    print("EXISTS")
+    sys.exit(0)
 
-if http_status != "200" or not success:
-    message = f"HTTP {http_status}"
-    if isinstance(data, dict):
-        errors = data.get("errors")
-        if isinstance(errors, list) and errors and isinstance(errors[0], dict):
-            api_message = errors[0].get("message")
-            if api_message:
-                message = str(api_message)
-    print(f"ERROR: listing R2 buckets failed: {message}", file=sys.stderr)
-    sys.exit(1)
+if http_status == "404":
+    print("MISSING")
+    sys.exit(0)
 
-names = []
-for entry in data.get("result") or []:
-    if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-        names.append(entry["name"])
-
-with open(names_path, "w", encoding="utf-8") as handle:
-    for name in names:
-        handle.write(name + "\n")
+message = f"HTTP {http_status}"
+if isinstance(data, dict):
+    errors = data.get("errors")
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        api_message = errors[0].get("message")
+        if api_message:
+            message = str(api_message)
+print(f"ERROR: reading R2 bucket failed: {message}", file=sys.stderr)
+sys.exit(1)
 PY
 }
 
-list_bucket_names
+STATUS="$(get_bucket_status)"
 
-if grep -Fxq -- "$BUCKET_NAME" "$LIST_NAMES"; then
+if [ "$STATUS" = "EXISTS" ]; then
   echo "R2 bucket '$BUCKET_NAME' already exists."
   exit 0
 fi
@@ -147,7 +141,7 @@ try:
 except (OSError, json.JSONDecodeError) as error:
     message = f"unable to read R2 bucket create response ({error})"
 
-print(f"ERROR: {message}")
+print(message)
 PY
 )"
 
@@ -156,9 +150,9 @@ if [ "$CREATE_OUTCOME" = "CREATED" ]; then
   exit 0
 fi
 
-list_bucket_names
+STATUS="$(get_bucket_status)"
 
-if grep -Fxq -- "$BUCKET_NAME" "$LIST_NAMES"; then
+if [ "$STATUS" = "EXISTS" ]; then
   echo "R2 bucket '$BUCKET_NAME' already exists."
   exit 0
 fi

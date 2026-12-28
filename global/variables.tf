@@ -16,3 +16,8 @@ variable "git_hub_user_name" {
   type        = string
 
 }
+
+variable "cloudflare_account_id" {
+  description = "Cloudflare account ID that owns the R2 state bucket"
+  type        = string
+}
